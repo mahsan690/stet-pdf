@@ -1,0 +1,21 @@
+[
+  { "id": "arimo", "label": "Arimo (Arial)", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "tinos", "label": "Tinos (Times)", "kind": "serif", "styles": ["r", "i", "b", "bi"] },
+  { "id": "cousine", "label": "Cousine (Courier)", "kind": "mono", "styles": ["r", "i", "b", "bi"] },
+  { "id": "carlito", "label": "Carlito (Calibri)", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "caladea", "label": "Caladea (Cambria)", "kind": "serif", "styles": ["r", "i", "b", "bi"] },
+  { "id": "gelasio", "label": "Gelasio (Georgia)", "kind": "serif", "styles": ["r", "i", "b", "bi"] },
+  { "id": "eb-garamond", "label": "EB Garamond", "kind": "serif", "styles": ["r", "i", "b", "bi"] },
+  { "id": "inter", "label": "Inter", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "lato", "label": "Lato", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "merriweather", "label": "Merriweather", "kind": "serif", "styles": ["r", "i", "b", "bi"] },
+  { "id": "montserrat", "label": "Montserrat", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "nunito", "label": "Nunito", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "open-sans", "label": "Open Sans", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "poppins", "label": "Poppins", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "pt-serif", "label": "PT Serif", "kind": "serif", "styles": ["r", "i", "b", "bi"] },
+  { "id": "raleway", "label": "Raleway", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "roboto", "label": "Roboto", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "source-sans-3", "label": "Source Sans", "kind": "sans", "styles": ["r", "i", "b", "bi"] },
+  { "id": "dancing-script", "label": "Dancing Script (signature)", "kind": "script", "styles": ["r", "b"] }
+]
