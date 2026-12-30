@@ -90,6 +90,8 @@ export function TextBox({ o, page, space }: { o: TextObj; page: string; space: S
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); deselect() }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.stopPropagation(); back() }
+      // at a wrapped line, End should stop before the space, not jump to the start of the next line
+      if (e.key === 'End' && !e.ctrlKey && !e.shiftKey) setTimeout(() => { const at = caret.current[1], t = textOf(live.current.runs); if (at < t.length && t[at - 1] === ' ') { caret.current = [at - 1, at - 1]; setSelection(d, at - 1) } })
     }
     const selection = () => {
       if (comp) return

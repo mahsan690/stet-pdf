@@ -85,7 +85,7 @@ export function liftInk(px: Uint8Array | Uint8ClampedArray, pw: number, ph: numb
     found = false
     for (let k = loose.length - 1; k >= 0; k--) {
       const [a0, a1, b0, b1] = loose[k].box
-      if (!taken.some(([x0, x1, y0, y1]) => a0 - x1 < S * 0.3 && x0 - a1 < S * 0.3 && Math.min(b1, y1) - Math.max(b0, y0) > Math.min(b1 - b0, y1 - y0) * 0.6)) continue
+      if (!taken.some(([x0, x1, y0, y1]) => a0 - x1 < S * 0.3 && x0 - a1 < S * 0.3 && Math.min(b1, y1) - Math.max(b0, y0) > (b1 - b0 < S * 0.45 ? -S * 0.12 : Math.min(b1 - b0, y1 - y0) * 0.6))) continue
       for (const i of loose[k].comp) mask[i] = 1
       taken.push(loose[k].box)
       loose.splice(k, 1)

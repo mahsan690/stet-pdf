@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { engine } from './engine/client.ts'
 import type { Extract, ImageObj, Obj, PageModel, Removal, SrcLine, TextObj, TextStyle } from './engine/types.ts'
-import { addDocFonts, clearDocFonts, ensure, loadStrut, restyle } from './lib/fonts.ts'
+import { addDocFonts, clearDocFonts, ensure, ligatures, loadStrut, restyle } from './lib/fonts.ts'
 import { fitLines, warmFit } from './lib/fit.ts'
 import { OCR_SCALE, readPage } from './lib/ocr.ts'
 import { groupLines, lineObj, newId, paragraphObj, type Block } from './lib/paragraph.ts'
@@ -104,12 +104,13 @@ export function readInfo(src: number): Promise<void> {
   if (!reading.has(src)) {
     const mine = session
     reading.set(src, engine.extract(src).then(async (x) => {
+      for (const [cp, t] of x.ligatures) ligatures.set(cp, t)
       await addDocFonts(x.fonts)
       if (mine !== session) return
       set((s) => ({ info: { ...s.info, [src]: { ...x, blocks: groupLines(x.lines), ocr: x.needsOcr ? 'queued' : 'none', own: false } } }))
       if (x.lines.some((l) => l.kind === 'ocr')) void warmFit()
       if (x.needsOcr) runOcr(src)
-    }).catch((e) => { console.error(e); if (mine === session) set((s) => ({ info: { ...s.info, [src]: { lines: [], images: [], fonts: [], needsOcr: false, blocks: [], ocr: 'none', own: false } } })) }))
+    }).catch((e) => { console.error(e); if (mine === session) set((s) => ({ info: { ...s.info, [src]: { lines: [], images: [], fonts: [], ligatures: [], needsOcr: false, blocks: [], ocr: 'none', own: false } } })) }))
   }
   return reading.get(src)!
 }
@@ -218,7 +219,7 @@ export async function editLines(page: PageModel, lines: SrcLine[]) {
   finishTyping()
   const mine = session
   let src = lines
-  if (lines[0].kind === 'ocr') { try { src = await fitLines(page.src, lines) } catch (e) { console.error(e) } }
+  if (lines[0].kind === 'ocr') { try { src = await fitLines(page.src, lines, get().info[page.src].lines) } catch (e) { console.error(e) } }
   await ensure(src.flatMap((l) => l.runs.map((r) => r.style)))
   await document.fonts.ready
   if (mine !== session) return null

@@ -12,6 +12,8 @@ async function sample(file: string, name: string) {
   } catch { toast('The sample could not be loaded. Check your connection and try again.', 'error') }
 }
 
+const touch = typeof matchMedia !== 'undefined' && matchMedia('(hover: none)').matches
+
 export function Home() {
   const pick = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
@@ -36,7 +38,7 @@ export function Home() {
         <section className={`sheet ${over ? 'over' : ''}`} aria-label="Open a PDF">
           <div className="sheet-in">
             {opening ? <p className="sheet-say" role="status">Opening your PDF…</p> : <>
-              <p className="sheet-say">{over ? 'Let go to open it' : 'Drop a PDF here'}</p>
+              <p className="sheet-say">{over ? 'Let go to open it' : touch ? 'Open a PDF' : 'Drop a PDF here'}</p>
               <button className="btn primary big" onClick={() => pick.current?.click()}>Choose a PDF</button>
               <input ref={pick} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void openFile(f) }} />
             </>}

@@ -1,6 +1,7 @@
 import * as mupdf from 'mupdf'
 import opentype from 'opentype.js'
-import type { DocFont } from './types.ts'
+import { apply, mul, readOps } from './content.ts'
+import type { DocFont, Matrix } from './types.ts'
 
 const UPM = 4096
 
@@ -46,6 +47,44 @@ export function outlines(font: mupdf.Font, gids: number[]): Map<number, string> 
   return res
 }
 
+/**
+ * Type 3 glyphs are little drawings instead of a font file; Chrome writes these for variable fonts.
+ * Read the drawing itself and return it as an outline in em units.
+ */
+function drawnOutlines(ref: mupdf.PDFObject, gids: number[]): Map<number, string> {
+  const res = new Map<number, string>()
+  const fm = ref.get('FontMatrix'), diff = ref.get('Encoding', 'Differences')
+  if (!fm.isArray() || !diff.isArray()) return res
+  const base = [0, 1, 2, 3, 4, 5].map((k) => fm.get(k).asNumber()) as Matrix
+  const names = new Map<number, string>()
+  for (let k = 0, code = 0; k < diff.length; k++) { const v = diff.get(k); if (v.isNumber()) code = v.asNumber(); else names.set(code++, v.asName()) }
+  for (const gid of gids) {
+    const proc = ref.get('CharProcs', names.get(gid) ?? '')
+    if (!proc.isStream()) continue
+    let m = base, d = '', path = '', plain = true
+    const stack: Matrix[] = []
+    let cur: [number, number] = [0, 0]
+    const pt = (x: number, y: number) => apply(m, x, y).map((v) => v.toFixed(6)).join(' ')
+    for (const { op, args } of readOps(new Uint8Array(proc.readStream().asUint8Array()))) {
+      const a = args.map(Number)
+      if (op === 'q') stack.push(m)
+      else if (op === 'Q') m = stack.pop() ?? m
+      else if (op === 'cm') m = mul(a.slice(-6) as Matrix, m)
+      else if (op === 'm' || op === 'l') { path += `${op === 'm' ? 'M' : 'L'}${pt(a[0], a[1])}`; cur = [a[0], a[1]] }
+      else if (op === 'c') { path += `C${pt(a[0], a[1])} ${pt(a[2], a[3])} ${pt(a[4], a[5])}`; cur = [a[4], a[5]] }
+      else if (op === 'v') { path += `C${pt(...cur)} ${pt(a[0], a[1])} ${pt(a[2], a[3])}`; cur = [a[2], a[3]] }
+      else if (op === 'y') { path += `C${pt(a[0], a[1])} ${pt(a[2], a[3])} ${pt(a[2], a[3])}`; cur = [a[2], a[3]] }
+      else if (op === 'h') path += 'Z'
+      else if (op === 're') path += `M${pt(a[0], a[1])}L${pt(a[0] + a[2], a[1])}L${pt(a[0] + a[2], a[1] + a[3])}L${pt(a[0], a[1] + a[3])}Z`
+      else if (op === 'f' || op === 'F' || op === 'f*') { d += path + (path && !path.endsWith('Z') ? 'Z' : ''); path = '' }
+      else if (op === 'n') path = ''
+      else if (/^(S|s|B|B\*|b|b\*|Do|BI|EI|sh|Tj|TJ)$/.test(op)) plain = false
+    }
+    if (plain) res.set(gid, d)
+  }
+  return res
+}
+
 const NAME_MAP: [RegExp, string][] = [
   [/calibri|carlito/i, 'carlito'], [/cambria|caladea/i, 'caladea'], [/georgia|gelasio/i, 'gelasio'],
   [/garamond/i, 'eb-garamond'], [/merriweather/i, 'merriweather'], [/pt.?serif/i, 'pt-serif'],
@@ -67,7 +106,7 @@ const prettyName = (n: string) =>
   n.replace(/^[A-Z]{6}\+/, '').replace(/[-,_]?(Regular|Roman|MT|PSMT|PS|Bold|Italic|Oblique|BoldItalic|BoldOblique)+$/gi, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_,]/g, ' ').trim() || 'Embedded font'
 
 interface Glyph { d: string; adv: number }
-interface Entry { id: string; name: string; hs: number; skew: number; bold: boolean; italic: boolean; fallback: string; glyphs: Map<number, Glyph>; dirty: boolean; trusted: boolean | null; data?: Uint8Array<ArrayBuffer> }
+interface Entry { id: string; name: string; hs: number; skew: number; bold: boolean; italic: boolean; fallback: string; glyphs: Map<number, Glyph>; dirty: boolean; trusted: boolean | null; guessedSpace?: boolean; data?: Uint8Array<ArrayBuffer> }
 
 /**
  * Rebuilds the fonts used inside a PDF as small, clean OpenType files.
@@ -75,28 +114,46 @@ interface Entry { id: string; name: string; hs: number; skew: number; bold: bool
  */
 export class FontRegistry {
   entries: Entry[] = []
+  /** Glyphs that stand for several letters, or a second shape of one letter: our code point -> its text. */
+  joined = new Map<number, string>([[0xfb00, 'ff'], [0xfb01, 'fi'], [0xfb02, 'fl'], [0xfb03, 'ffi'], [0xfb04, 'ffl']])
+  private codes = new Map<string, number>()
+
+  /** One character that names this glyph within its font. */
+  codeFor(used: Map<number, number>, font: string, text: string, gid: number): string {
+    const free = (cp: number) => { const g = used.get(cp); return g === undefined || g === gid }
+    if ([...text].length === 1 && free(text.codePointAt(0)!)) return text
+    for (const [cp, t] of this.joined) if (cp >= 0xfb00 && t === text && free(cp)) return String.fromCodePoint(cp)
+    const k = `${font}|${text}|${gid}`
+    let cp = this.codes.get(k)
+    if (cp === undefined) { cp = Math.min(0xf8ff, 0xe000 + this.codes.size); this.codes.set(k, cp); this.joined.set(cp, text) }
+    return String.fromCodePoint(cp)
+  }
 
   /** Register the glyphs one page uses. Returns a lookup from (font pointer, variant) to our font id. */
-  add(font: mupdf.Font, hs: number, skew: number, used: Map<number, number>): Entry | null {
+  add(doc: mupdf.PDFDocument, font: mupdf.Font, hs: number, skew: number, used: Map<number, number>): Entry | null {
     const gids = [...new Set(used.values())]
-    const paths = outlines(font, gids)
+    const t3 = /^Type3 \((\d+) /.exec(font.getName())
+    const ref = t3 ? doc.newIndirect(+t3[1]) : null
+    const paths = ref ? drawnOutlines(ref, gids) : outlines(font, gids)
     if (![...paths.values()].some((d) => d.length > 3)) return null // e.g. Type 3 fonts
-    const name = font.getName()
+    let name = font.getName()
+    if (ref) { const n = ref.get('FontDescriptor', 'FontName'); name = n.isName() ? n.asName() : ref.get('Name').isName() ? ref.get('Name').asName() : 'Drawn font' }
     const fresh = new Map<number, Glyph>()
     for (const [cp, gid] of used) fresh.set(cp, { d: paths.get(gid) ?? '', adv: font.advanceGlyph(gid, 0) })
 
     let e = this.entries.find((x) => x.name === name && x.hs === hs && x.skew === skew &&
-      [...fresh].every(([cp, g]) => { const o = x.glyphs.get(cp); return !o || (o.d === g.d && Math.abs(o.adv - g.adv) < 1e-3) }))
+      [...fresh].every(([cp, g]) => { if (cp === 32) return true; const o = x.glyphs.get(cp); return !o || (o.d === g.d && Math.abs(o.adv - g.adv) < 1e-3) }))
     if (!e) {
       const bold = font.isBold() || /bold|black|heavy|semibold|demi/i.test(name)
       e = { id: `doc:${this.entries.length}`, name, hs, skew, bold, italic: font.isItalic() || /italic|oblique/i.test(name),
         fallback: matchFamily(name, font.isSerif(), font.isMono()), glyphs: new Map(), dirty: true, trusted: null }
       this.entries.push(e)
     }
+    if (e.guessedSpace && fresh.has(32)) { e.glyphs.delete(32); e.glyphs.delete(160); e.guessedSpace = false }
     for (const [cp, g] of fresh) if (!e.glyphs.has(cp)) { e.glyphs.set(cp, g); e.dirty = true }
 
     // When the font's own character map agrees with what the page shows, borrow the rest of its alphabet too.
-    if (e.trusted === null && used.size >= 4) {
+    if (!ref && e.trusted === null && used.size >= 4) {
       const known = [...used].filter(([cp]) => cp > 32 && cp < 0xe000)
       e.trusted = known.length > 3 && known.every(([cp, gid]) => font.encodeCharacter(cp) === gid)
       if (e.trusted) {
@@ -108,8 +165,9 @@ export class FontRegistry {
       }
     }
     if (!e.glyphs.has(32)) {
-      const g = font.encodeCharacter(32)
+      const g = ref ? 0 : font.encodeCharacter(32)
       const adv = g > 0 ? font.advanceGlyph(g, 0) : 0
+      e.guessedSpace = true
       e.glyphs.set(32, { d: '', adv: adv > 0.1 && adv < 0.8 ? adv : font.isMono() ? 0.6 : 0.26 })
       e.dirty = true
     }

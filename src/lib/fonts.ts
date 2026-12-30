@@ -5,6 +5,13 @@ export type Variant = 'r' | 'i' | 'b' | 'bi'
 export const FAMILIES = catalog as { id: string; label: string; kind: string; styles: Variant[] }[]
 export const docFonts = new Map<string, DocFont & { face: FontFace }>()
 
+export const ligatures = new Map<number, string>()
+/** Ligatures only exist in the font they came from; anywhere else they become plain letters. */
+export const spell = (t: string, font = '') => {
+  const has = docFonts.get(font)?.chars
+  return /[\ue000-\uf8ff\ufb00-\ufb06]/.test(t) ? [...t].map((c) => { const cp = c.codePointAt(0)!; return has?.includes(cp) ? c : (ligatures.get(cp) ?? c) }).join('') : t
+}
+
 const loading = new Map<string, Promise<unknown>>()
 const variantOf = (id: string, bold: boolean, italic: boolean): Variant => {
   const want = ((bold ? 'b' : '') + (italic ? 'i' : '') || 'r') as Variant
@@ -51,6 +58,8 @@ export async function ensure(styles: TextStyle[]) {
 /** Bold/italic can only change by moving to a full family, since the PDF holds just the cut it used. */
 export function restyle(s: TextStyle, patch: Partial<TextStyle>): TextStyle {
   const next = { ...s, ...patch }
+  if (patch.size && next.k) next.k = (next.k * patch.size) / s.size
+  if (patch.size && next.r) next.r = (next.r * patch.size) / s.size
   if (patch.font?.startsWith('lib:')) { next.fallback = patch.font.slice(4); next.ls = 0; next.ws = 0 }
   if (patch.font?.startsWith('doc:')) {
     const d = docFonts.get(patch.font)
@@ -62,5 +71,6 @@ export function restyle(s: TextStyle, patch: Partial<TextStyle>): TextStyle {
     next.font = twin ? twin.id : `lib:${s.fallback}`
     next.ls = 0
   }
+  if (next.font !== s.font) delete next.k
   return next
 }

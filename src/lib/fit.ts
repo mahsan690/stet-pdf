@@ -11,14 +11,59 @@ export const warmFit = () => Promise.all(FAMILIES.flatMap((f) => CUTS.map(([b, i
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1] ?? 0
 interface Ink { text: string; line: number; l: number; r: number; t: number; b: number }
 
-/**
- * Work out how scanned lines were set: which typeface, weight, size and colour, and exactly where
- * they sit. Each candidate is drawn and compared with the scan.
- */
-export async function fitLines(page: number, lines: SrcLine[]): Promise<SrcLine[]> {
+/** Find a line's words from the ink itself: its widest gaps are the spaces between the words we know are there. */
+function wordsFromInk(l: SrcLine, cov: (x: number, y: number) => number, k: number, ox: number, oy: number) {
+  const texts = textOf(l.runs).split(/\s+/).filter(Boolean)
+  const x0 = Math.round((l.x - l.size * 0.45 - ox) * k), x1 = Math.round((l.x + l.w + l.size * 0.9 - ox) * k)
+  const top = Math.round(-l.size * 1.05 * k), bot = Math.round(l.size * 0.42 * k), tan = Math.tan(l.angle)
+  const base = (x: number) => (l.y - oy) * k + (x - (l.x - ox) * k) * tan
+  const rows = bot - top, cols = x1 - x0
+  if (cols < 4 || rows < 4) return l.words
+  const on = (c: number, r: number) => cov(x0 + c, Math.round(base(x0 + c)) + top + r) > 0.45
+  const ruled = Array.from({ length: rows }, (_, r) => { let n = 0; for (let c = 0; c < cols; c++) if (on(c, r)) n++; return cols > l.size * k * 3 && n > cols * 0.7 })
+  const has = Array.from({ length: cols }, (_, c) => { let n = 0; for (let r = 0; r < rows; r++) if (!ruled[r] && on(c, r)) n++; return n > 0 && n < rows * 0.93 })
+  const spans: [number, number][] = []
+  for (let c = 0; c < cols; c++) if (has[c]) { const s = c; while (c < cols && has[c]) c++; spans.push([s, c]) }
+  if (spans.length < texts.length) return l.words
+  const cuts = spans.slice(1).map((q, i) => ({ i, gap: q[0] - spans[i][1] })).sort((a, b) => b.gap - a.gap).slice(0, texts.length - 1).map((q) => q.i).sort((a, b) => a - b)
+  let from = 0
+  return texts.map((text, i) => {
+    const to = cuts[i] ?? spans.length - 1
+    const a = spans[from][0], b = spans[to][1]
+    from = to + 1
+    let r0 = rows, r1 = 0
+    for (let r = 0; r < rows; r++) if (!ruled[r]) for (let c = a; c < b; c++) if (on(c, r)) { r0 = Math.min(r0, r); r1 = Math.max(r1, r + 1); break }
+    const y = base(x0 + (a + b) / 2) + top
+    return { text, x0: (x0 + a) / k + ox, x1: (x0 + b) / k + ox, y0: (y + r0) / k + oy, y1: (y + r1) / k + oy }
+  })
+}
+
+interface Cut { score: number; fam: string; bold: boolean; italic: boolean; size: number; css: string }
+
+/** Which typefaces suit the page as a whole, judged on its longest lines. A short word alone can mislead. */
+const priors = new WeakMap<SrcLine[], Promise<Record<string, number>>>()
+function prior(page: number, all: SrcLine[]) {
+  if (!priors.has(all)) priors.set(all, (async () => {
+    const out: Record<string, number> = {}
+    const long = all.filter((l) => l.kind === 'ocr').sort((a, b) => b.w / b.size - a.w / a.size).slice(0, 3)
+    for (const l of long) {
+      const m = await measure(page, [l])
+      for (const f of FAMILIES) out[f] = (out[f] ?? 0) + Math.max(-1, ...(m?.cuts ?? []).filter((c) => c.fam === f).map((c) => c.score)) / long.length
+    }
+    const top = Math.max(...Object.values(out))
+    for (const f of FAMILIES) out[f] = (out[f] ?? top) - top
+    return out
+  })())
+  return priors.get(all)!
+}
+
+async function measure(page: number, source: SrcLine[]) {
+  let lines = source
   const ws = lines.flatMap((l) => l.words ?? [])
-  if (!ws.length) return lines
-  const pad = 3
+  if (!ws.length) return null
+  // text layers made by other software have loose boxes, so look a little further around them
+  const loose = /l\d+$/.test(lines[0].id)
+  const pad = loose ? lines[0].size : 3
   const area: Rect = [Math.min(...ws.map((w) => w.x0)) - pad, Math.min(...ws.map((w) => w.y0)) - pad, Math.max(...ws.map((w) => w.x1)) + pad * 3, Math.max(...ws.map((w) => w.y1)) + pad]
   area[0] = Math.max(0, area[0]); area[1] = Math.max(0, area[1])
   const k = Math.min(400 / 72, 4000 / (area[2] - area[0]))
@@ -39,6 +84,8 @@ export async function fitLines(page: number, lines: SrcLine[]): Promise<SrcLine[
   const contrast = Math.max(30, far)
   const cov = (i: number) => Math.min(1, Math.max(0, (Math.abs(lum[i] - bg) - contrast * 0.12) / (contrast * 0.8)))
 
+  if (loose) lines = lines.map((l) => ({ ...l, words: wordsFromInk(l, (x, y) => (x < 0 || y < 0 || x >= W || y >= H ? 0 : cov(y * W + x)), k, ox, oy) }))
+
   // tight ink box for every word
   const inks: Ink[] = []
   lines.forEach((l, li) => l.words?.forEach((w) => {
@@ -51,7 +98,7 @@ export async function fitLines(page: number, lines: SrcLine[]): Promise<SrcLine[
     while (x1 > x0 && col(x1 - 1) < 1) x1--
     if (x1 - x0 > 1 && y1 - y0 > 2) inks.push({ text: w.text, line: li, l: x0, r: x1, t: y0, b: y1 })
   }))
-  if (!inks.length) return lines
+  if (!inks.length) return null
 
   const test = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
   test.fontKerning = 'none'
@@ -62,7 +109,7 @@ export async function fitLines(page: number, lines: SrcLine[]): Promise<SrcLine[
   }
   const probe = [...inks].filter((q) => /[\p{L}\p{N}]{2}/u.test(q.text)).sort((a, b) => b.r - b.l - (a.r - a.l)).slice(0, 14)
   const use = probe.length ? probe : inks.slice(0, 6)
-  let best = { score: -9, fam: 'tinos', bold: false, italic: false, size: lines[0].size * k, css: '' }
+  const cuts: Cut[] = []
   for (const fam of FAMILIES) for (const [bold, italic] of CUTS) {
     const css = `${italic ? 'italic ' : ''}${bold ? 700 : 400} $px "lib-${fam}"`
     const ms = use.map((q) => m100(css, q.text))
@@ -80,8 +127,23 @@ export async function fitLines(page: number, lines: SrcLine[]): Promise<SrcLine[
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const a = d[(y * w + x) * 4 + 3] / 255, b = cov((y + q.t) * W + x + q.l); hit += Math.min(a, b); tot += Math.max(a, b) }
     })
     const score = hit / (tot || 1) - eh * 1.2 - ew * 1.5
-    if (score > best.score) best = { score, fam, bold, italic, size, css }
+    cuts.push({ score, fam, bold, italic, size, css })
   }
+  return { lines, inks, use, cuts, cov, px, W, k, ox, oy, m100 }
+}
+
+/**
+ * Work out how scanned lines were set: which typeface, weight, size and colour, and exactly where
+ * they sit. Each candidate is drawn and compared with the scan.
+ */
+export async function fitLines(page: number, source: SrcLine[], all: SrcLine[]): Promise<SrcLine[]> {
+  const m = await measure(page, source)
+  if (!m) return source
+  const lean = await prior(page, all)
+  const { lines, inks, use, cov, px, W, k, ox, oy, m100 } = m
+  // upright and regular unless the ink clearly says otherwise
+  const rank = (c: Cut) => c.score + 0.7 * (lean[c.fam] ?? 0) - (c.italic ? 0.03 : 0) - (c.bold ? 0.02 : 0)
+  const best = m.cuts.reduce((a, b) => (rank(b) > rank(a) ? b : a))
 
   let size = best.size / k
   const snap = Math.round(size * 2) / 2

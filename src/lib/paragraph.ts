@@ -82,7 +82,7 @@ export function paragraphObj(source: SrcLine[]): TextObj | null {
   const last = spaces.at(-1)!
   const tries = justify ? [last, 0, Math.min(...spaces)] : [null]
   for (const ws of tries) for (const slack of [0.4, 1.5, lines[0].size * 0.5]) {
-    const rs = tidy(runs.map((r) => ({ text: r.text, style: ws === null ? r.style : { ...r.style, ws } })))
+    const rs = tidy(runs.map((r) => ({ text: r.text, style: ws === null ? r.style : { ...r.style, ws, k: r.text.trim() ? r.style.k : 0 } })))
     const o: TextObj = { id: newId(), type: 'text', x: o0.x + x * Math.cos(angle), y: o0.y + x * Math.sin(angle), angle, w: edge - x + (justify ? 0.05 : slack), align: justify ? 'justify' : 'left', lh, indent, runs: rs, frags: [], boxW: 0, boxH: 0, src: { lines: lines.map((l) => l.id) } }
     const r = layout(o)
     if (r.lines.length === breaks.length && r.lines.every((b, k) => b === breaks[k])) return { ...o, ...pick(r) }

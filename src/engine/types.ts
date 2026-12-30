@@ -13,6 +13,12 @@ export interface TextStyle {
   /** extra letter and word spacing, in points */
   ls: number
   ws: number
+  /** kerning kept from the original after this one character, in points */
+  k?: number
+  /** how far above the baseline it sits (superscripts), in points */
+  r?: number
+  /** opacity, when not solid */
+  o?: number
 }
 export interface Run { text: string; style: TextStyle }
 
@@ -63,6 +69,8 @@ export interface Extract {
   lines: SrcLine[]
   images: SrcImage[]
   fonts: DocFont[]
+  /** single code points that stand for ligatures in the document fonts */
+  ligatures: [number, string][]
   /** true when the page is a picture of text and has to be read by OCR first */
   needsOcr: boolean
 }

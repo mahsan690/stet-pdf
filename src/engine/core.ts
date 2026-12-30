@@ -19,7 +19,7 @@ const enc = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255)
 const isRtl = (s: string) => /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(s)
 
 interface Found { path: string; m: Matrix; clip: Rect | null; alpha: number; ref: mupdf.PDFObject; stencil: boolean }
-interface GlyphHit { font: mupdf.Font; gid: number; m: Matrix; hidden: boolean }
+interface GlyphHit { font: mupdf.Font; gid: number; m: Matrix; hidden: boolean; text: string; alpha: number }
 
 export class PasswordError extends Error {
   kind: 'open' | 'owner'
@@ -192,12 +192,17 @@ export class Engine {
     const all: GlyphHit[] = []
     const key = (x: number, y: number) => `${Math.round(x * 25)},${Math.round(y * 25)}`
     let vectors = 0
-    const collect = (hidden: boolean) => (text: mupdf.Text, a: unknown, b?: unknown) => {
+    const collect = (hidden: boolean) => (text: mupdf.Text, a: unknown, b?: unknown, ...more: unknown[]) => {
+      const alpha = hidden ? 1 : ((more.at(-1) as number | undefined) ?? 1)
       const ctm = (Array.isArray(a) ? a : b) as Matrix
+      let prev: GlyphHit | null = null
       text.walk({
-        showGlyph(font, trm, gid) {
-          if (gid < 0) return
-          const g = { font, gid, m: mul(trm as Matrix, ctm), hidden }
+        showGlyph(font, trm, gid, ucs) {
+          const ch = ucs > 0 ? String.fromCodePoint(ucs) : ''
+          // a ligature is one glyph followed by the rest of its letters without a glyph of their own
+          if (gid < 0) { if (prev) prev.text += ch; return }
+          const g = { font, gid, m: mul(trm as Matrix, ctm), hidden, text: ch, alpha }
+          prev = g
           all.push(g)
           hits.set(key(g.m[4], g.m[5]), g)
         },
@@ -225,13 +230,17 @@ export class Engine {
     interface Ch { c: string; x: number; y: number; font: mupdf.Font; size: number; hs: number; skew: number; color: string; hit?: GlyphHit; quad: number[]; adv: number }
     const raw: { chars: Ch[]; angle: number; block: number }[] = []
     let block = -1
+    let owed = '' // letters still to come from a ligature already taken as one glyph
     let cur: (typeof raw)[number] | null = null
     page.toStructuredText('preserve-ligatures,preserve-whitespace').walk({
       beginTextBlock() { block++ },
-      beginLine(_b, wmode, dir) { cur = wmode ? null : { chars: [], angle: Math.atan2(dir[1], dir[0]), block } },
+      beginLine(_b, wmode, dir) { owed = ''; cur = wmode ? null : { chars: [], angle: Math.atan2(dir[1], dir[0]), block } },
       onChar(c, o, font, size, quad, color) {
         if (!cur) return
+        if (owed && c === owed[0]) { owed = owed.slice(1); return }
+        owed = ''
         const hit = hitAt(o[0], o[1])
+        if (hit && [...hit.text].length > 1 && hit.text.startsWith(c)) { owed = hit.text.slice(c.length); c = hit.text }
         let s = size, hs = 1, skew = 0
         if (hit) {
           const [a, b, cc, d] = hit.m
@@ -253,26 +262,42 @@ export class Engine {
     let visible = 0, hidden = 0, garbage = 0
     for (const l of raw) for (const c of l.chars) {
       const cp = c.c.codePointAt(0)!
-      if (!c.c.trim()) continue
+      if (!c.c.trim()) { if (c.hit && !c.hit.hidden) variants.get(vkey(c))?.used.set(32, c.hit.gid); continue }
       if (cp === 0xfffd || (cp >= 0xe000 && cp < 0xf900)) garbage++
       if (c.hit?.hidden) { hidden++; continue }
       visible++
       if (!c.hit) continue
       let v = variants.get(vkey(c))
       if (!v) variants.set(vkey(c), (v = { font: c.font, hs: c.hs, skew: c.skew, used: new Map() }))
-      v.used.set(cp, c.hit.gid)
+      c.c = this.fonts.codeFor(v.used, c.font.getName(), c.c, c.hit.gid)
+      v.used.set(c.c.codePointAt(0)!, c.hit.gid)
     }
-    const entries = new Map([...variants].map(([k, v]) => [k, this.fonts.add(v.font, v.hs, v.skew, v.used)]))
+    const entries = new Map([...variants].map(([k, v]) => [k, this.fonts.add(this.doc, v.font, v.hs, v.skew, v.used)]))
 
     // 4. Lines, split where a wide gap means a new column.
     const lines: SrcLine[] = []
     for (const l of raw) {
       const cos = Math.cos(l.angle), sin = Math.sin(l.angle)
       const parts: Ch[][] = [[]]
+      for (const c of l.chars) {
+        const e = entries.get(vkey(c))
+        // an invisible layer uses a dummy font, so trust the box each letter was given
+        if (c.hit?.hidden) { c.adv = Math.hypot(c.quad[2] - c.quad[0], c.quad[3] - c.quad[1]); continue }
+        c.adv = (e ? this.fonts.advance(e, c.c.codePointAt(0)!) : c.font.advanceGlyph(c.hit?.gid ?? Math.max(0, c.font.encodeCharacter(c.c)), 0) * c.hs) * c.size
+      }
+      const along = (c: Ch) => c.x * cos + c.y * sin
+      // the usual word gap on this line; anything much wider is a tab, so the text after it stands alone
+      const gaps: number[] = []
+      l.chars.forEach((c, k) => { const p = l.chars[k - 1], n = l.chars[k + 1]; if (p?.c.trim() && n?.c.trim() && !c.c.trim()) gaps.push(along(n) - along(p) - p.adv) })
+      const usual = gaps.length > 2 ? [...gaps].sort((a, b) => a - b)[gaps.length >> 1] : 0.28 * (l.chars[0]?.size ?? 0)
+      let ink: Ch | null = null
       l.chars.forEach((c, k) => {
         const p = l.chars[k - 1]
-        const e = entries.get(vkey(c))
-        c.adv = (e ? this.fonts.advance(e, c.c.codePointAt(0)!) : c.font.advanceGlyph(c.hit?.gid ?? Math.max(0, c.font.encodeCharacter(c.c)), 0) * c.hs) * c.size
+        if (c.c.trim()) {
+          const gap = ink ? along(c) - along(ink) - ink.adv : 0
+          ink = c
+          if (p && !p.c.trim() && gap > usual + 0.4 * c.size && gap > 0.6 * c.size) { parts.push([c]); return }
+        }
         if (p) {
           const du = (c.x - p.x) * cos + (c.y - p.y) * sin, dv = -(c.x - p.x) * sin + (c.y - p.y) * cos
           if (du - p.adv > 2.2 * c.size || du < -1.5 * c.size || Math.abs(dv) > c.size * 0.6 || !!c.hit?.hidden !== !!p.hit?.hidden && c.c.trim() && p.c.trim()) parts.push([])
@@ -283,36 +308,67 @@ export class Engine {
         while (chars.length && !chars[0].c.trim()) chars = chars.slice(1)
         while (chars.length && !chars.at(-1)!.c.trim()) chars = chars.slice(0, -1)
         const str = chars.map((c) => c.c).join('')
-        if (!chars.length || isRtl(str)) continue
+        // unmapped symbols and scripts that need shaping are shown but cannot be retyped
+        if (!chars.length || isRtl(str) || str.includes('\ufffd')) continue
         const first = chars[0], last = chars.at(-1)!
         const u = (c: Ch) => (c.x - first.x) * cos + (c.y - first.y) * sin
+        // Superscripts and subscripts sit off the baseline that most of the line shares.
+        const v = (c: Ch) => -(c.x - first.x) * sin + (c.y - first.y) * cos
+        const big = Math.max(...chars.map((c) => c.size))
+        const levels = chars.filter((c) => c.c.trim() && c.size > big * 0.8).map(v).sort((a, b) => a - b)
+        const base = levels[levels.length >> 1] ?? 0
+        const rise = (c: Ch) => { const r = base - v(c); return Math.abs(r) > 0.03 * big ? +r.toFixed(3) : 0 }
         const isHidden = chars.filter((c) => c.hit?.hidden).length > chars.length / 2
         const runs: Run[] = []
         let from = 0
-        const same = (a: Ch, b: Ch) => !b.c.trim() || (vkey(a) === vkey(b) && a.color === b.color && Math.abs(a.size - b.size) < 0.05)
+        const same = (a: Ch, b: Ch) => !b.c.trim() || ((vkey(a) === vkey(b) || (!!entries.get(vkey(a)) && entries.get(vkey(a)) === entries.get(vkey(b)))) && a.color === b.color && a.hit?.alpha === b.hit?.alpha && Math.abs(a.size - b.size) < 0.05 && Math.abs(rise(a) - rise(b)) < 0.02 * big)
         for (let k = 1; k <= chars.length; k++) {
           const ref = chars.slice(from, k).find((c) => c.c.trim()) ?? chars[from]
           if (k < chars.length && same(ref, chars[k])) continue
           const seg = chars.slice(from, k)
           const e = entries.get(vkey(ref)) ?? null
           const spaceAdv = e ? this.fonts.advance(e, 32) * ref.size : 0
-          let g = 0, gn = 0, sg = 0, sn = 0
-          for (let q = from; q < k && q + 1 < chars.length; q++) {
-            const c = chars[q]
-            if (c.c.trim()) { g += u(chars[q + 1]) - u(c) - c.adv; gn++ } else { sg += u(chars[q + 1]) - u(c) - (spaceAdv || c.adv); sn++ }
+          // Extra space after each letter and in each word gap. The common part becomes the run's spacing,
+          // and pairs that were kerned keep their own nudge (k), so every letter stays where it was.
+          const rest = (v: number[]) => { const m = [...v].sort((x, y) => x - y)[v.length >> 1] ?? 0; const near = v.filter((x) => Math.abs(x - m) < 0.012 * ref.size); return near.length ? near.reduce((x, y) => x + y, 0) / near.length : m }
+          const extra: number[] = seg.map(() => NaN)
+          const tight: number[] = [], wide: number[] = []
+          for (let q = from; q < k; q++) {
+            const c = chars[q], n = chars[q + 1]
+            if (!n) break
+            if (c.c.trim() && n.c.trim()) tight.push((extra[q - from] = u(n) - u(c) - c.adv))
           }
-          const ls = gn ? g / gn : 0
+          const ls = rest(tight)
+          for (let q = from; q < k; q++) {
+            if (chars[q].c.trim()) continue
+            let z = q
+            while (z < chars.length && !chars[z].c.trim()) z++
+            const before = chars[q - 1], after = chars[z]
+            if (before && after) wide.push((extra[q - from] = (u(after) - u(before) - before.adv - ls * (q > from ? 1 : 0)) / (z - q) - (spaceAdv || chars[q].adv)))
+            q = z - 1
+          }
+          const wsAll = rest(wide)
           const clean = (x: number) => (Math.abs(x) < 0.00005 * ref.size ? 0 : +x.toFixed(5))
+          const ws = wide.length ? clean(wsAll - ls) : 0
           const f = this.fonts.entries.find((x) => x === e)
           const bold = f?.bold ?? ref.font.isBold(), italic = f?.italic ?? ref.font.isItalic()
-          const style: TextStyle = { font: '', fallback: '', bold, italic, size: +ref.size.toFixed(3), color: ref.color, ls: clean(ls), ws: sn ? clean(sg / sn - ls) : 0 }
+          const style: TextStyle = { font: '', fallback: '', bold, italic, size: +ref.size.toFixed(3), color: ref.color, ls: clean(ls), ws }
+          if (rise(ref)) style.r = rise(ref)
+          if (ref.hit && !ref.hit.hidden && ref.hit.alpha < 0.995) style.o = +ref.hit.alpha.toFixed(3)
           if (e) { style.font = e.id; style.fallback = e.fallback } else { style.fallback = ref.font.isMono() ? 'cousine' : ref.font.isSerif() ? 'tinos' : 'arimo'; style.font = 'lib:' + style.fallback; style.ls = 0; style.ws = 0 }
-          runs.push({ text: seg.map((c) => (/\s/.test(c.c) ? ' ' : c.c)).join(''), style })
+          seg.forEach((c, q) => {
+            const t = /\s/.test(c.c) ? ' ' : c.c
+            const off = Number.isNaN(extra[q]) || !e ? 0 : extra[q] - (t === ' ' ? wsAll : ls)
+            const kern = Math.abs(off) > (t === ' ' ? 0.02 : 0.012) * ref.size ? +off.toFixed(4) : 0
+            const p = q ? runs.at(-1)! : null
+            if (p && (p.style.k ?? 0) === kern) p.text += t
+            else runs.push({ text: t, style: kern ? { ...style, k: kern } : style })
+          })
           from = k
         }
         const size = Math.max(...runs.map((r) => r.style.size))
         const line: SrcLine = {
-          id: `p${i}l${lines.length}`, kind: isHidden ? 'ocr' : 'native', x: first.x, y: first.y, w: u(last) + (last.adv || last.size * 0.5), angle: l.angle,
+          id: `p${i}l${lines.length}`, kind: isHidden ? 'ocr' : 'native', x: first.x - base * sin, y: first.y + base * cos, w: u(last) + (last.adv || last.size * 0.5), angle: l.angle,
           size, asc: size * 0.9, desc: size * 0.28, block: l.block, runs,
         }
         if (isHidden) {
@@ -327,6 +383,18 @@ export class Engine {
           }
           line.words = words
           line.w = Math.max(line.w, Math.max(...words.map((q) => (q.x1 - line.x) * cos)))
+        }
+        // OCR tools often store each word on its own; put neighbours on the same baseline back together
+        const p = lines.at(-1)
+        if (isHidden && p?.kind === 'ocr') {
+          const du = (line.x - p.x) * cos + (line.y - p.y) * sin, dv = -(line.x - p.x) * sin + (line.y - p.y) * cos
+          const gap = du - p.w, z = Math.max(p.size, line.size)
+          if (Math.abs(dv) < z * 0.35 && gap > -z * 0.3 && gap < z * 1.1 && Math.min(p.size, line.size) > z * 0.6) {
+            p.runs = [{ text: [...p.runs, { text: ' ' }, ...line.runs].map((r) => r.text).join('').replace(/ +/g, ' '), style: p.runs[0].style }]
+            p.words = [...p.words!, ...line.words!]
+            p.w = du + line.w
+            continue
+          }
         }
         lines.push(line)
       }
@@ -346,7 +414,7 @@ export class Engine {
 
     const readable = visible + hidden - garbage
     const needsOcr = readable < 12 && (cover > 0.3 || garbage > 20 || vectors > 400)
-    return { lines: needsOcr ? [] : lines, images: needsOcr ? [] : images, fonts: this.fonts.flush(), needsOcr }
+    return { lines: needsOcr ? [] : lines, images: needsOcr ? [] : images, fonts: this.fonts.flush(), ligatures: [...this.fonts.joined], needsOcr }
   }
 
   // ---------------------------------------------------------------- taking things out
@@ -443,11 +511,15 @@ export class Engine {
     const po = doc.findPage(i)
     if (removal.images.length) this.dropImages(doc, po, new Set(removal.images))
     // A hairline through the middle of the letters is enough to select them and never reaches the lines above or below.
-    this.redact(doc, i, removal.lines.map((l) => {
+    this.redact(doc, i, removal.lines.flatMap((l) => {
       const c = Math.cos(l.angle), s = Math.sin(l.angle)
       const at = (u: number, v: number) => [l.x + u * c - v * s, l.y + u * s + v * c]
       const e = l.size * 0.12
-      return [...at(-e, -l.size * 0.34), ...at(l.w + e, -l.size * 0.34), ...at(-e, -l.size * 0.28), ...at(l.w + e, -l.size * 0.28)]
+      const levels = new Map(l.runs.map((r) => [`${r.style.r ?? 0}|${r.style.size}`, r.style]))
+      return [...levels.values()].map((t) => {
+        const hi = -(t.r ?? 0) - t.size * 0.34, lo = -(t.r ?? 0) - t.size * 0.28
+        return [...at(-e, hi), ...at(l.w + e, hi), ...at(-e, lo), ...at(l.w + e, lo)]
+      })
     }))
     const patches = removal.lines.filter((l) => l.kind === 'ocr').map((l) => this.patchFor(i, l)).filter((p) => p !== null)
     if (!patches.length) return
@@ -511,12 +583,15 @@ export class Engine {
       return g
     }
 
+    const alphas = new Set<number>()
     const showFrag = async (fr: Frag, used: Set<string>): Promise<string> => {
       const s = fr.style
       let x = fr.x, out = '', run = '', runX = x, runF: F | null = null
-      const flush = () => { if (runF && run) { used.add(runF.name); out += `/${runF.name} ${num(s.size)} Tf ${num(s.ls)} Tc 1 0 0 -1 ${num(runX)} ${num(fr.y)} Tm <${run}> Tj\n` } run = '' }
+      const flush = () => { if (runF && run) { used.add(runF.name); out += `/${runF.name} ${num(s.size)} Tf ${num(s.ls + (s.k ?? 0))} Tc 1 0 0 -1 ${num(runX)} ${num(fr.y)} Tm <${run}> Tj\n` } run = '' }
       const own = await getFont(s.font, s.bold, s.italic)
-      for (const ch of fr.text) {
+      const has = (ch: string) => !own.chars || own.chars.has(ch.codePointAt(0)!)
+      const letters = [...fr.text].flatMap((ch) => (has(ch) && !own.lib ? [ch] : [...(this.fonts.joined.get(ch.codePointAt(0)!) ?? ch)]))
+      for (const ch of letters) {
         const cp = ch.codePointAt(0)!
         if (cp === 0x200b || cp < 32) continue
         let f = own, g = glyph(own, cp)
@@ -524,11 +599,14 @@ export class Engine {
         if (!g) { missing.add(ch); continue }
         if (f !== runF) { flush(); runF = f; runX = x }
         run += g.toString(16).padStart(4, '0')
-        x += f.font.advanceGlyph(g, 0) * s.size + s.ls + (cp === 32 ? s.ws : 0)
+        x += f.font.advanceGlyph(g, 0) * s.size + s.ls + (s.k ?? 0) + (cp === 32 ? s.ws : 0)
         if (cp === 32 && s.ws) { flush(); runX = x }
       }
       flush()
-      return out ? `${rgbOps(s.color)} rg\n${out}` : ''
+      if (!out) return ''
+      const fade = s.o === undefined ? 0 : Math.round(s.o * 100)
+      if (fade) alphas.add(fade)
+      return `${rgbOps(s.color)} rg\n${fade ? `/StO${fade} gs\n${out}/StO100 gs\n` : out}`
     }
 
     const work: { src: number; ops: string; xobj: Record<string, mupdf.PDFObject>; gs: Record<string, mupdf.PDFObject>; fonts: Set<string> }[] = []
@@ -559,6 +637,8 @@ export class Engine {
         if (('gone' in o && o.gone)) continue
         w.ops += await this.objOps(o, doc, job, refs, w, () => serial++, showFrag)
       }
+      if (alphas.size) for (const a of [...alphas, 100]) w.gs[`StO${a}`] = doc.addObject({ Type: 'ExtGState', ca: a / 100 })
+      alphas.clear()
       work.push(w)
     }
 
@@ -638,6 +718,12 @@ export class Engine {
       for (const g of [...new Set(f.gids.values())].sort((a, b) => a - b)) w.push(g, [+(f.font.advanceGlyph(g, 0) * 1000).toFixed(4)])
       const df = ref.get('DescendantFonts', 0)
       if (df.isDictionary()) df.put('W', w)
+      // say what each glyph reads as, ligatures included, so search and copy work
+      const hex = (t: string) => [...Array(t.length).keys()].map((k) => t.charCodeAt(k).toString(16).padStart(4, '0')).join('')
+      const rows = [...f.gids].map(([cp, g]) => `<${g.toString(16).padStart(4, '0')}> <${hex(this.fonts.joined.get(cp) ?? String.fromCodePoint(cp))}>`)
+      let cmap = '/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Stet def /CMapType 2 def\n1 begincodespacerange <0000> <ffff> endcodespacerange\n'
+      for (let k = 0; k < rows.length; k += 100) cmap += `${Math.min(100, rows.length - k)} beginbfchar\n${rows.slice(k, k + 100).join('\n')}\nendbfchar\n`
+      ref.put('ToUnicode', doc.addStream(cmap + 'endcmap CMapName currentdict /CMap defineresource pop end end', {}))
       return ref
     }
     for (const f of fonts) {

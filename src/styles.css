@@ -124,8 +124,8 @@ button:disabled { cursor: default; opacity: .4; }
 .hot { position: absolute; left: 0; top: 0; }
 .hot > span { position: absolute; cursor: text; }
 .hot > span::after { content: ''; position: absolute; left: 0; right: 0; bottom: calc(var(--s) * -.06); height: calc(2.2 * var(--u)); background: radial-gradient(circle, var(--blue) 0 calc(1.05 * var(--u)), transparent calc(1.15 * var(--u))) 0 50% / calc(6 * var(--u)) 100% repeat-x; opacity: 0; }
-.hot:is(:hover, :focus-visible, .wait) > span::after { opacity: 1; }
-.hot:hover > span { background: rgb(31 95 208 / .07); }
+.hot:is(:focus-visible, .wait) > span::after { opacity: 1; }
+@media (hover: hover) { .hot:hover > span::after { opacity: 1; } .hot:hover > span { background: rgb(31 95 208 / .07); } }
 .hot.wait > span { cursor: progress; background: rgb(31 95 208 / .12); }
 .hot-img { position: absolute; cursor: pointer; }
 .hot-img:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 calc(2 * var(--u)) var(--blue); outline: none; }
@@ -185,7 +185,7 @@ button:disabled { cursor: default; opacity: .4; }
   .tools { order: 3; position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: #fff; border-top: 1px solid var(--line); justify-content: space-around; padding: 4px 4px max(4px, env(safe-area-inset-bottom)); }
   .tools button { flex: 1; width: auto; font-size: 11.5px; }
   .bar { padding: 6px 10px; }
-  .hint { white-space: nowrap; }
+  .hint { white-space: nowrap; flex-shrink: 0 !important; }
   .bar .page-state, .bar .btn.danger { margin-left: 0; }
   .rail { position: absolute; left: 0; top: 0; bottom: 0; z-index: 4; box-shadow: 8px 0 24px rgb(20 32 43 / .18); padding-bottom: 80px; }
   .stack { padding: 14px 10px 140px; gap: 14px; }

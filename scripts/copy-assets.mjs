@@ -33,8 +33,6 @@ fs.mkdirSync(ocrOut, { recursive: true })
 fs.copyFileSync(path.join(nm, 'tesseract.js/dist/worker.min.js'), path.join(ocrOut, 'worker.min.js'))
 for (const n of fs.readdirSync(path.join(nm, 'tesseract.js-core')))
   if (/-lstm\.wasm\.js$/.test(n)) fs.copyFileSync(path.join(nm, 'tesseract.js-core', n), path.join(ocrOut, n))
-fs.copyFileSync(
-  path.join(nm, '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'),
-  path.join(ocrOut, 'eng.traineddata.gz'),
-)
+for (const lang of fs.readdirSync(path.join(nm, '@tesseract.js-data')))
+  fs.copyFileSync(path.join(nm, '@tesseract.js-data', lang, '4.0.0_best_int', `${lang}.traineddata.gz`), path.join(ocrOut, `${lang}.traineddata.gz`))
 console.log('Assets ready: public/fonts, public/ocr')

@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { engine } from '../engine/client.ts'
 import type { ImageObj, InkObj, Obj, PageModel, RectObj, TextObj } from '../engine/types.ts'
+import { spell } from '../lib/fonts.ts'
 import { inkPath } from '../lib/ink.ts'
 import { newId, type Block } from '../lib/paragraph.ts'
 import { textOf } from '../lib/textbox.ts'
@@ -107,7 +108,7 @@ function Hot({ b, page }: { b: Block; page: PageModel }) {
     setWait(false)
   }
   return (
-    <div className={`hot ${wait ? 'wait' : ''}`} role="button" tabIndex={0} aria-label={`Edit text: ${textOf(l0.runs).slice(0, 60)}`} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void open() } }}>
+    <div className={`hot ${wait ? 'wait' : ''}`} role="button" tabIndex={0} aria-label={`Edit text: ${spell(textOf(l0.runs)).slice(0, 60)}`} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void open() } }}>
       {b.lines.map((l, i) => (
         <span key={l.id} style={{ left: l.x, top: l.y - l.size * 0.95, width: l.w, height: l.size * 1.27, transformOrigin: `0 ${l.size * 0.95}px`, transform: l.angle ? `rotate(${l.angle}rad)` : undefined, '--s': `${l.size}px` } as React.CSSProperties}
           onPointerDown={(e) => { if (e.button) return; e.preventDefault(); e.stopPropagation(); caretFrom(e.clientX, e.clientY); void open(i) }} />

@@ -14,7 +14,7 @@ function reader(lang: string) {
   current?.worker.then((w) => w.terminate()).catch(() => {})
   const worker = Tesseract.createWorker(lang, 1, {
     workerPath: '/ocr/worker.min.js', corePath: '/ocr', workerBlobURL: false,
-    langPath: lang === 'eng' ? '/ocr' : `https://cdn.jsdelivr.net/npm/@tesseract.js-data/${lang}/4.0.0_best_int`,
+    langPath: '/ocr',
     logger: (m) => { if (m.status === 'recognizing text') report(m.progress) },
   })
   current = { lang, worker }

@@ -12,8 +12,8 @@ export function toObj(e: Engine, l: SrcLine, edit: (s: string) => string = (s) =
   const runs = l.runs.map((r) => ({ ...r, text: edit(r.text) }))
   for (const r of runs) {
     const f = e.fonts.entries.find((q) => q.id === r.style.font)!
-    frags.push({ text: r.text, x, y: 0, style: r.style })
-    for (const c of r.text) x += e.fonts.advance(f, c.codePointAt(0)!) * r.style.size + r.style.ls + (c === ' ' ? r.style.ws : 0)
+    frags.push({ text: r.text, x, y: -(r.style.r ?? 0), style: r.style })
+    for (const c of r.text) x += e.fonts.advance(f, c.codePointAt(0)!) * r.style.size + r.style.ls + (r.style.k ?? 0) + (c === ' ' ? r.style.ws : 0)
   }
   return { id: l.id, type: 'text', x: l.x, y: l.y, angle: l.angle, w: null, align: 'left', lh: l.size * 1.2, indent: 0, runs, frags, boxW: x, boxH: l.size * 1.2, src: { lines: [l.id] } }
 }

@@ -1,8 +1,8 @@
 import type { Frag, Run, TextObj, TextStyle } from '../engine/types.ts'
-import { fontStack } from './fonts.ts'
+import { fontStack, spell } from './fonts.ts'
 
 export const sameStyle = (a: TextStyle, b: TextStyle) =>
-  a.font === b.font && a.fallback === b.fallback && a.bold === b.bold && a.italic === b.italic && a.size === b.size && a.color === b.color && a.ls === b.ls && a.ws === b.ws
+  a.font === b.font && a.fallback === b.fallback && a.bold === b.bold && a.italic === b.italic && a.size === b.size && a.color === b.color && a.ls === b.ls && a.ws === b.ws && (a.k ?? 0) === (b.k ?? 0) && (a.r ?? 0) === (b.r ?? 0) && a.o === b.o
 export function tidy(runs: Run[]): Run[] {
   const out: Run[] = []
   for (const r of runs) {
@@ -21,7 +21,7 @@ export function styleAt(runs: Run[], at: number): TextStyle {
   return runs.at(-1)!.style
 }
 export function splice(runs: Run[], a: number, b: number, text: string): Run[] {
-  const style = a === b ? styleAt(runs, a) : styleAt(runs, a + 1)
+  const { k: _k, ...style } = a === b ? styleAt(runs, a) : styleAt(runs, a + 1)
   const out: Run[] = []
   let o = 0, put = false
   for (const r of runs) {
@@ -41,7 +41,7 @@ export function mapRange(runs: Run[], a: number, b: number, fn: (s: TextStyle) =
   for (const r of runs) {
     const s = o, e = o + r.text.length
     const x = Math.min(e, Math.max(s, a)) - s, y = Math.min(e, Math.max(s, b)) - s
-    out.push({ text: r.text.slice(0, x), style: r.style }, { text: r.text.slice(x, y), style: fn(r.style) }, { text: r.text.slice(y), style: r.style })
+    out.push({ text: r.text.slice(0, x), style: r.style }, ((st) => ({ text: spell(r.text.slice(x, y), st.font), style: st }))(fn(r.style)), { text: r.text.slice(y), style: r.style })
     o = e
   }
   return tidy(out)
@@ -72,7 +72,7 @@ export function boxStyle(o: Pick<TextObj, 'w' | 'align' | 'lh' | 'indent'>): Par
   }
 }
 export function spanCss(s: TextStyle): string {
-  return `font-family:${fontStack(s).replace(/"/g, "'")};font-size:${s.size}px;font-weight:${s.bold ? 700 : 400};font-style:${s.italic ? 'italic' : 'normal'};color:${s.color};letter-spacing:${s.ls}px;word-spacing:${s.ws}px;line-height:0`
+  return `font-family:${fontStack(s).replace(/"/g, "'")};font-size:${s.size}px;font-weight:${s.bold ? 700 : 400};font-style:${s.italic ? 'italic' : 'normal'};color:${s.color};letter-spacing:${s.ls + (s.k ?? 0)}px;word-spacing:${s.ws}px;line-height:0${s.o !== undefined ? `;opacity:${s.o}` : ''}${s.r ? `;position:relative;top:${-s.r}px` : ''}`
 }
 export function fill(el: HTMLElement, runs: Run[]) {
   el.textContent = ''
@@ -106,6 +106,7 @@ export function layout(o: Pick<TextObj, 'w' | 'align' | 'lh' | 'indent' | 'runs'
     const node = span.firstChild as Text | null
     const run = runs[ri++]
     if (!node || !run) break
+    const up = run.style.r ?? 0
     const re = /[^\s]+[ \u00a0]?/g
     for (let m = re.exec(run.text); m; m = re.exec(run.text)) {
       // a long word can break across lines, so read it piece by piece
@@ -114,13 +115,14 @@ export function layout(o: Pick<TextObj, 'w' | 'align' | 'lh' | 'indent' | 'runs'
       while (a < solid) {
         range.setStart(node, a); range.setEnd(node, a + 1)
         const r0 = range.getBoundingClientRect()
-        const row = Math.floor((r0.top + r0.height / 2 - box.top) / o.lh)
+        const rowOf = (r: DOMRect) => Math.max(0, Math.floor((r.top + r.height / 2 + up - box.top) / o.lh))
+        const row = rowOf(r0)
         let b = solid
         range.setEnd(node, solid)
         if (range.getClientRects().length > 1) {
-          for (b = a + 1; b < solid; b++) { range.setStart(node, b); range.setEnd(node, b + 1); const r = range.getBoundingClientRect(); if (Math.floor((r.top + r.height / 2 - box.top) / o.lh) !== row) break }
+          for (b = a + 1; b < solid; b++) { range.setStart(node, b); range.setEnd(node, b + 1); const r = range.getBoundingClientRect(); if (rowOf(r) !== row) break }
         }
-        frags.push({ text: run.text.slice(a, b === solid ? end : b), x: r0.left - box.left, y: row * o.lh, style: run.style })
+        frags.push({ text: run.text.slice(a, b === solid ? end : b), x: r0.left - box.left, y: row * o.lh - up, style: run.style })
         while (lines.length <= row) lines.push(pos + a)
         a = b
       }
